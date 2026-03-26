@@ -145,6 +145,10 @@
   color: #6f5b49;
 }
 
+.error-text {
+  color: #9f3c1f;
+}
+
 .selected-item,
 .route-item {
   padding: 14px 16px;

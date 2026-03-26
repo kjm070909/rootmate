@@ -87,3 +87,13 @@ export function getSegmentGuideUrl(from, to) {
   const toName = encodeURIComponent(to.name)
   return `https://map.kakao.com/link/from/${fromName},${from.lat},${from.lng}/to/${toName},${to.lat},${to.lng}`
 }
+
+export function getMatrixDuration(matrix, fromIndex, toIndex) {
+  const value = matrix?.[fromIndex]?.[toIndex]
+
+  if (typeof value !== 'number' || Number.isNaN(value)) {
+    return Number.POSITIVE_INFINITY
+  }
+
+  return value
+}

@@ -1,11 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import HeroPanel from './components/HeroPanel'
 import KakaoMapView from './components/KakaoMapView'
 import RoutePanel from './components/RoutePanel'
 import SearchPanel from './components/SearchPanel'
 import { useCurrentLocation } from './hooks/useCurrentLocation'
 import { useKakaoMap } from './hooks/useKakaoMap'
-import { estimateWalkingMinutes, getDistanceMeters, getRouteDistance, optimizePlaces } from './utils/route'
+import { useWalkingRouteOptimization } from './hooks/useWalkingRouteOptimization'
 import './App.css'
 
 function App() {
@@ -13,18 +13,16 @@ function App() {
   const [searchResults, setSearchResults] = useState([])
   const [places, setPlaces] = useState([])
   const { currentLocation } = useCurrentLocation()
-
-  const optimizedRoute = useMemo(() => {
-    if (!places.length) {
-      return []
-    }
-
-    const startPoint = currentLocation ?? places[0]
-    const candidates = currentLocation ? places : places.slice(1)
-    const optimized = optimizePlaces(startPoint, candidates)
-
-    return currentLocation ? optimized : [places[0], ...optimized]
-  }, [currentLocation, places])
+  const {
+    optimizationError,
+    optimizationLoading,
+    optimizedRoute,
+    routePath,
+    routeSummary,
+  } = useWalkingRouteOptimization({
+    currentLocation,
+    places,
+  })
 
   const {
     currentOrigin,
@@ -36,27 +34,14 @@ function App() {
     moveToCurrentLocation,
   } = useKakaoMap({
     currentLocation,
+    places,
     placeCount: places.length,
+    routePath,
     routePlaces: optimizedRoute,
     onMapPlaceAdd: (place) => {
       setPlaces((prev) => [...prev, place])
     },
   })
-
-  const routeSummary = useMemo(() => {
-    if (!optimizedRoute.length) {
-      return { totalDistance: 0, totalMinutes: 0 }
-    }
-
-    const startPoint = currentLocation ?? optimizedRoute[0]
-    const route = currentLocation ? optimizedRoute : optimizedRoute.slice(1)
-    const totalDistance = getRouteDistance(startPoint, route)
-
-    return {
-      totalDistance,
-      totalMinutes: estimateWalkingMinutes(totalDistance),
-    }
-  }, [currentLocation, optimizedRoute])
 
   function addPlace(place) {
     setPlaces((prev) => {
@@ -116,7 +101,8 @@ function App() {
         <div className="map-panel">
           <RoutePanel
             currentLocation={currentLocation}
-            getDistanceMeters={getDistanceMeters}
+            optimizationError={optimizationError}
+            optimizationLoading={optimizationLoading}
             optimizedRoute={optimizedRoute}
             routeSummary={routeSummary}
           />
