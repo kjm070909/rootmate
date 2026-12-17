@@ -1,93 +1,60 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
-  buildWalkingSegments,
+  RouteError,
+  buildWalkingRoute,
   buildWalkingTimeMatrix,
   optimizePlacesByDurationMatrix,
 } from '../utils/walkingRoute'
 
+const FALLBACK_ERROR = '도보 경로 계산에 실패했습니다. 잠시 후 다시 시도해주세요.'
+
 export function useWalkingRouteOptimization({ currentLocation, places }) {
-  const [optimizedRoute, setOptimizedRoute] = useState([])
-  const [routeSummary, setRouteSummary] = useState({ totalDistance: 0, totalMinutes: 0 })
-  const [routePath, setRoutePath] = useState([])
-  const [optimizationLoading, setOptimizationLoading] = useState(false)
-  const [optimizationError, setOptimizationError] = useState('')
+  // 어떤 입력으로 계산한 결과인지 함께 저장해, 이전 결과가 화면에 남지 않게 한다
+  const [result, setResult] = useState(null)
+  const needsRoute = places.length > 1 || (places.length === 1 && Boolean(currentLocation))
+  const isCurrent = result?.places === places && result?.currentLocation === currentLocation
 
   useEffect(() => {
-    let cancelled = false
+    if (!needsRoute) {
+      return
+    }
+
+    const controller = new AbortController()
+    const { signal } = controller
 
     async function optimize() {
-      if (!places.length) {
-        setOptimizedRoute([])
-        setRouteSummary({ totalDistance: 0, totalMinutes: 0 })
-        setRoutePath([])
-        setOptimizationError('')
-        setOptimizationLoading(false)
-        return
-      }
-
-      if (places.length === 1 && !currentLocation) {
-        setOptimizedRoute(places)
-        setRouteSummary({ totalDistance: 0, totalMinutes: 0 })
-        setRoutePath([])
-        setOptimizationError('')
-        setOptimizationLoading(false)
-        return
-      }
-
-      setOptimizationLoading(true)
-      setOptimizationError('')
-
       try {
         const startPoint = currentLocation ?? places[0]
         const candidates = currentLocation ? places : places.slice(1)
-        const matrixPoints = [startPoint, ...candidates]
-        const durationMatrix = await buildWalkingTimeMatrix(matrixPoints)
-        const optimizedCandidates = optimizePlacesByDurationMatrix(startPoint, candidates, durationMatrix)
-        const orderedPlaces = currentLocation ? optimizedCandidates : [places[0], ...optimizedCandidates]
-        const segmentStart = currentLocation ?? orderedPlaces[0]
-        const segmentPlaces = currentLocation ? orderedPlaces : orderedPlaces.slice(1)
-        const segments = await buildWalkingSegments(segmentStart, segmentPlaces)
-
-        if (cancelled) {
-          return
-        }
-
-        const totalDistance = segments.reduce((sum, segment) => sum + segment.distance, 0)
-        const totalMinutes = segments.reduce((sum, segment) => sum + segment.duration / 60, 0)
-        const fullPath = segments.flatMap((segment, index) => {
-          if (!segment.path.length) {
-            return []
-          }
-
-          return index === 0 ? segment.path : segment.path.slice(1)
-        })
-        const decoratedRoute = orderedPlaces.map((place, index) => {
-          const segment = currentLocation ? segments[index] : segments[index - 1]
+        const durationMatrix = await buildWalkingTimeMatrix([startPoint, ...candidates], signal)
+        const optimized = optimizePlacesByDurationMatrix(startPoint, candidates, durationMatrix)
+        const { legs, path } = await buildWalkingRoute([startPoint, ...optimized], signal)
+        const orderedPlaces = currentLocation ? optimized : [startPoint, ...optimized]
+        const route = orderedPlaces.map((place, index) => {
+          const leg = legs[currentLocation ? index : index - 1]
 
           return {
             ...place,
-            segmentDistance: segment?.distance ?? 0,
-            segmentMinutes: (segment?.duration ?? 0) / 60,
+            segmentDistance: leg?.distance ?? 0,
+            segmentMinutes: (leg?.duration ?? 0) / 60,
           }
         })
-
-        setOptimizedRoute(decoratedRoute)
-        setRouteSummary({ totalDistance, totalMinutes })
-        setRoutePath(fullPath)
-      } catch (error) {
-        if (cancelled) {
-          return
+        const summary = {
+          totalDistance: legs.reduce((sum, leg) => sum + leg.distance, 0),
+          totalMinutes: legs.reduce((sum, leg) => sum + leg.duration / 60, 0),
         }
 
-        setOptimizedRoute(currentLocation ? places : places.slice(0, 1))
-        setRouteSummary({ totalDistance: 0, totalMinutes: 0 })
-        setRoutePath([])
-        setOptimizationError(
-          error.message || '도보 경로 계산에 실패했습니다. 잠시 후 다시 시도해주세요.',
-        )
-      } finally {
-        if (!cancelled) {
-          setOptimizationLoading(false)
+        if (!signal.aborted) {
+          setResult({ places, currentLocation, route, path, summary, error: '' })
+        }
+      } catch (error) {
+        if (!signal.aborted) {
+          setResult({
+            places,
+            currentLocation,
+            route: null,
+            error: error instanceof RouteError ? error.message : FALLBACK_ERROR,
+          })
         }
       }
     }
@@ -95,15 +62,31 @@ export function useWalkingRouteOptimization({ currentLocation, places }) {
     optimize()
 
     return () => {
-      cancelled = true
+      controller.abort()
     }
-  }, [currentLocation, places])
+  }, [currentLocation, needsRoute, places])
+
+  // 계산 전이거나 실패했으면 담은 장소 전체를 그대로 보여준다
+  const fallback = useMemo(
+    () => ({
+      route: needsRoute
+        ? places
+        : places.map((place) => ({ ...place, segmentDistance: 0, segmentMinutes: 0 })),
+      path: [],
+      summary: needsRoute
+        ? { totalDistance: null, totalMinutes: null }
+        : { totalDistance: 0, totalMinutes: 0 },
+    }),
+    [needsRoute, places],
+  )
+  const current = needsRoute && isCurrent ? result : null
+  const shown = current?.route ? current : fallback
 
   return {
-    optimizationError,
-    optimizationLoading,
-    optimizedRoute,
-    routePath,
-    routeSummary,
+    optimizationError: current?.error ?? '',
+    optimizationLoading: needsRoute && !isCurrent,
+    optimizedRoute: shown.route,
+    routePath: shown.path,
+    routeSummary: shown.summary,
   }
 }

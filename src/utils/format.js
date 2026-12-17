@@ -1,4 +1,8 @@
 export function formatDistance(distance) {
+  if (distance == null) {
+    return '-'
+  }
+
   if (distance < 1000) {
     return `${Math.round(distance)}m`
   }
@@ -7,6 +11,10 @@ export function formatDistance(distance) {
 }
 
 export function formatMinutes(minutes) {
+  if (minutes == null) {
+    return '-'
+  }
+
   if (minutes < 60) {
     return `${Math.round(minutes)}분`
   }

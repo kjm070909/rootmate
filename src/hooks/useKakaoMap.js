@@ -1,6 +1,8 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
-import { DEFAULT_CENTER, KAKAO_MAP_KEY } from '../constants/map'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { DEFAULT_CENTER, DEFAULT_LEVEL, KAKAO_MAP_KEY, NEARBY_LEVEL } from '../constants/map'
 import { escapeHtml, loadKakaoMapScript } from '../utils/kakaoMap'
+
+const DOUBLE_CLICK_MS = 300
 
 function createPinSvg(label, background) {
   const safeLabel = String(label).slice(0, 2)
@@ -25,8 +27,8 @@ function createMarkerImage(kakao, label, background) {
 
 function createLabelOverlayContent(name) {
   return `
-    <div style="padding:6px 10px;border-radius:999px;background:#ffffff;border:2px solid rgba(188,68,28,.24);box-shadow:0 10px 20px rgba(115,77,42,.18);white-space:nowrap;transform:translateY(-10px);">
-      <strong style="font-size:12px;color:#26170f;">${escapeHtml(name)}</strong>
+    <div style="padding:6px 10px;border-radius:999px;background:#2b1f20;white-space:nowrap;transform:translateY(-38px);">
+      <strong style="font-size:12px;color:#f6ebcc;">${escapeHtml(name)}</strong>
     </div>
   `
 }
@@ -35,9 +37,10 @@ export function useKakaoMap({
   currentLocation,
   onMapPlaceAdd,
   placeCount,
-  places,
+  routeOrigin,
   routePath,
-  routePlaces,
+  routePlaces: visiblePlaces,
+  visitedPlaces,
 }) {
   const mapElementRef = useRef(null)
   const mapRef = useRef(null)
@@ -53,10 +56,6 @@ export function useKakaoMap({
   const currentOrigin =
     typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5173'
   const handleMapPlaceAdd = useEffectEvent(onMapPlaceAdd)
-  const visiblePlaces = useMemo(
-    () => (routePlaces.length ? routePlaces : places),
-    [places, routePlaces],
-  )
 
   useEffect(() => {
     placesCountRef.current = placeCount
@@ -74,7 +73,7 @@ export function useKakaoMap({
         const initialCenter = currentLocation ?? DEFAULT_CENTER
         const map = new kakao.maps.Map(mapElementRef.current, {
           center: new kakao.maps.LatLng(initialCenter.lat, initialCenter.lng),
-          level: 4,
+          level: currentLocation ? NEARBY_LEVEL : DEFAULT_LEVEL,
         })
 
         mapRef.current = map
@@ -82,16 +81,27 @@ export function useKakaoMap({
         setMapReady(true)
         setMapError('')
 
+        // 더블클릭은 지도 확대이므로, 잠시 기다려 한 번만 눌렀을 때 장소를 추가한다
+        let clickTimer = null
+
         kakao.maps.event.addListener(map, 'click', (mouseEvent) => {
+          if (clickTimer) {
+            clearTimeout(clickTimer)
+            clickTimer = null
+            return
+          }
+
           const latLng = mouseEvent.latLng
 
-          handleMapPlaceAdd({
-            id: crypto.randomUUID(),
-            name: `직접 추가한 장소 ${placesCountRef.current + 1}`,
-            lat: latLng.getLat(),
-            lng: latLng.getLng(),
-            source: 'manual',
-          })
+          clickTimer = setTimeout(() => {
+            clickTimer = null
+            handleMapPlaceAdd({
+              name: `직접 추가한 장소 ${placesCountRef.current + 1}`,
+              lat: latLng.getLat(),
+              lng: latLng.getLng(),
+              source: 'manual',
+            })
+          }, DOUBLE_CLICK_MS)
         })
       })
       .catch((error) => {
@@ -112,7 +122,7 @@ export function useKakaoMap({
     return () => {
       cancelled = true
     }
-  }, [currentOrigin, handleMapPlaceAdd, currentLocation])
+  }, [currentOrigin, currentLocation])
 
   useEffect(() => {
     const map = mapRef.current
@@ -123,7 +133,7 @@ export function useKakaoMap({
     }
 
     map.setCenter(new kakao.maps.LatLng(currentLocation.lat, currentLocation.lng))
-  }, [currentLocation, visiblePlaces.length])
+  }, [currentLocation, mapReady, visiblePlaces.length])
 
   useEffect(() => {
     const map = mapRef.current
@@ -161,15 +171,65 @@ export function useKakaoMap({
       })
 
       currentMarkerRef.current = currentMarker
-      bounds.extend(currentPosition)
+
+      // 출발지가 아니면 멀리 있는 현재 위치 때문에 지도가 축소되지 않게 한다
+      if (
+        routeOrigin === currentLocation ||
+        (!routeOrigin && !visiblePlaces.length && !visitedPlaces.length)
+      ) {
+        bounds.extend(currentPosition)
+      }
     }
+
+    if (routeOrigin && routeOrigin !== currentLocation && !visitedPlaces.includes(routeOrigin)) {
+      const position = new kakao.maps.LatLng(routeOrigin.lat, routeOrigin.lng)
+
+      markersRef.current.push(
+        new kakao.maps.Marker({
+          map,
+          position,
+          image: createMarkerImage(kakao, '출', '#2b1f20'),
+          title: `출발지: ${routeOrigin.name}`,
+          zIndex: 1900,
+        }),
+      )
+      labelOverlaysRef.current.push(
+        new kakao.maps.CustomOverlay({
+          map,
+          position,
+          yAnchor: 1.7,
+          zIndex: 2900,
+          content: createLabelOverlayContent(routeOrigin.name),
+        }),
+      )
+      bounds.extend(position)
+    }
+
+    visitedPlaces.forEach((place) => {
+      const position = new kakao.maps.LatLng(place.lat, place.lng)
+
+      markersRef.current.push(
+        new kakao.maps.Marker({
+          map,
+          position,
+          image: createMarkerImage(kakao, '✓', '#8a8178'),
+          title: `방문 완료: ${place.name}`,
+          zIndex: 1500,
+        }),
+      )
+
+      // 남은 장소가 있으면 앞으로 갈 구간에 맞춰 지도를 보여준다
+      if (place === routeOrigin || !visiblePlaces.length) {
+        bounds.extend(position)
+      }
+    })
 
     visiblePlaces.forEach((place, index) => {
       const position = new kakao.maps.LatLng(place.lat, place.lng)
       const marker = new kakao.maps.Marker({
         map,
         position,
-        image: createMarkerImage(kakao, index + 1, '#bc441c'),
+        image: createMarkerImage(kakao, index + 1, '#b8391a'),
         title: `${index + 1}. ${place.name}`,
         zIndex: 2000 + index,
       })
@@ -191,12 +251,11 @@ export function useKakaoMap({
       routePath.forEach((point) => {
         linePath.push(new kakao.maps.LatLng(point.lat, point.lng))
       })
-    } else if (currentLocation) {
-      linePath.push(new kakao.maps.LatLng(currentLocation.lat, currentLocation.lng))
-      visiblePlaces.forEach((place) => {
-        linePath.push(new kakao.maps.LatLng(place.lat, place.lng))
-      })
     } else {
+      if (routeOrigin) {
+        linePath.push(new kakao.maps.LatLng(routeOrigin.lat, routeOrigin.lng))
+      }
+
       visiblePlaces.forEach((place) => {
         linePath.push(new kakao.maps.LatLng(place.lat, place.lng))
       })
@@ -207,7 +266,7 @@ export function useKakaoMap({
         map,
         path: linePath,
         strokeWeight: 5,
-        strokeColor: '#d34a24',
+        strokeColor: '#b8391a',
         strokeOpacity: 0.85,
         strokeStyle: 'solid',
         zIndex: 500,
@@ -215,9 +274,9 @@ export function useKakaoMap({
     }
 
     if (!bounds.isEmpty()) {
-      map.setBounds(bounds, 80, 80, 80, 80)
+      map.setBounds(bounds, 110, 80, 60, 80)
     }
-  }, [currentLocation, routePath, visiblePlaces])
+  }, [currentLocation, mapReady, routeOrigin, routePath, visiblePlaces, visitedPlaces])
 
   useEffect(() => {
     const map = mapRef.current
@@ -245,31 +304,52 @@ export function useKakaoMap({
     }
   }, [mapReady])
 
-  async function searchPlaces(keyword) {
-    if (!keyword.trim()) {
-      return []
+  // 반응형 레이아웃에서 지도 영역 크기가 바뀌면 타일을 다시 맞추고 중심을 유지한다
+  useEffect(() => {
+    const map = mapRef.current
+    const element = mapElementRef.current
+
+    if (!map || !element) {
+      return
     }
 
+    const observer = new ResizeObserver(() => {
+      const center = map.getCenter()
+      map.relayout()
+      map.setCenter(center)
+    })
+    observer.observe(element)
+
+    return () => observer.disconnect()
+  }, [mapReady])
+
+  async function searchPlaces(keyword) {
     if (!window.kakao?.maps?.services || !mapRef.current) {
-      setMapError('지도가 아직 준비되지 않았습니다.')
-      return []
+      return { results: [], error: '지도가 아직 준비되지 않았습니다.' }
     }
 
     setSearching(true)
-    setMapError('')
 
-    const results = await new Promise((resolve) => {
+    const response = await new Promise((resolve) => {
       const placesService = new window.kakao.maps.services.Places()
 
       placesService.keywordSearch(keyword, (data, status) => {
-        if (status !== window.kakao.maps.services.Status.OK) {
-          setMapError('검색 결과를 찾지 못했습니다.')
-          resolve([])
+        const { Status } = window.kakao.maps.services
+
+        if (status !== Status.OK) {
+          resolve({
+            results: [],
+            error:
+              status === Status.ZERO_RESULT
+                ? '검색 결과가 없습니다. 다른 검색어를 입력해보세요.'
+                : '검색에 실패했습니다. 잠시 후 다시 시도해주세요.',
+          })
           return
         }
 
-        resolve(
-          data.slice(0, 8).map((item) => ({
+        resolve({
+          error: '',
+          results: data.slice(0, 8).map((item) => ({
             id: item.id,
             name: item.place_name,
             address: item.road_address_name || item.address_name,
@@ -277,12 +357,12 @@ export function useKakaoMap({
             lng: Number(item.x),
             source: 'search',
           })),
-        )
+        })
       })
     })
 
     setSearching(false)
-    return results
+    return response
   }
 
   function moveToCurrentLocation() {
@@ -290,6 +370,7 @@ export function useKakaoMap({
       return
     }
 
+    mapRef.current.setLevel(Math.min(mapRef.current.getLevel(), NEARBY_LEVEL))
     mapRef.current.panTo(new window.kakao.maps.LatLng(currentLocation.lat, currentLocation.lng))
   }
 

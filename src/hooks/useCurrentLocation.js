@@ -14,6 +14,7 @@ export function useCurrentLocation() {
           name: '현재 위치',
           lat: position.coords.latitude,
           lng: position.coords.longitude,
+          locatedAt: Date.now(),
         })
       },
       () => {},

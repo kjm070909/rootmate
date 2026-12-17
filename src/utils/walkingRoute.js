@@ -1,39 +1,77 @@
 import { getMatrixDuration } from './route'
 
-const OSRM_BASE_URL = 'https://router.project-osrm.org'
+// FOSSGIS 도보 라우팅 서버. 이용 정책: 초당 1회 이하, OpenStreetMap 출처 표시
+const OSRM_BASE_URL = 'https://routing.openstreetmap.de/routed-foot'
 const OSRM_PROFILE = 'foot'
+const REQUEST_INTERVAL_MS = 1100
+const BUSY_RETRY_DELAYS_MS = [3000, 6000]
+
+// 사용자에게 그대로 보여줄 수 있는 오류
+export class RouteError extends Error {}
+
+let lastRequestAt = 0
+
+async function waitForRequestSlot(signal) {
+  let delay = lastRequestAt + REQUEST_INTERVAL_MS - Date.now()
+
+  while (delay > 0) {
+    await new Promise((resolve) => setTimeout(resolve, delay))
+    signal?.throwIfAborted()
+    delay = lastRequestAt + REQUEST_INTERVAL_MS - Date.now()
+  }
+
+  signal?.throwIfAborted()
+  lastRequestAt = Date.now()
+}
 
 function toCoordinateString(points) {
   return points.map((point) => `${point.lng},${point.lat}`).join(';')
 }
 
-async function fetchJson(url) {
-  const response = await fetch(url)
+async function fetchJson(url, signal) {
+  await waitForRequestSlot(signal)
+
+  let response = await fetch(url, { signal })
+
+  // 새로고침 직후처럼 요청이 몰려 거절되면 간격을 늘려 다시 시도한다
+  for (const delay of BUSY_RETRY_DELAYS_MS) {
+    if (response.status !== 429) {
+      break
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, delay))
+    await waitForRequestSlot(signal)
+    response = await fetch(url, { signal })
+  }
+
+  if (response.status === 429) {
+    throw new RouteError('도보 경로 서버가 혼잡합니다. 잠시 후 다시 시도해주세요.')
+  }
 
   if (!response.ok) {
-    throw new Error(`도보 경로 API 호출 실패 (${response.status})`)
+    throw new RouteError(`도보 경로 API 호출 실패 (${response.status})`)
   }
 
   const data = await response.json()
 
   if (data.code && data.code !== 'Ok') {
-    throw new Error(`도보 경로 API 오류: ${data.code}`)
+    throw new RouteError(`도보 경로 API 오류: ${data.code}`)
   }
 
   return data
 }
 
-export async function buildWalkingTimeMatrix(points) {
+export async function buildWalkingTimeMatrix(points, signal) {
   if (points.length <= 1) {
     return [[0]]
   }
 
   const coordinates = toCoordinateString(points)
   const url = `${OSRM_BASE_URL}/table/v1/${OSRM_PROFILE}/${coordinates}`
-  const data = await fetchJson(url)
+  const data = await fetchJson(url, signal)
 
   if (!data.durations) {
-    throw new Error('도보 시간 행렬을 받지 못했습니다.')
+    throw new RouteError('도보 시간 행렬을 받지 못했습니다.')
   }
 
   return data.durations
@@ -105,34 +143,23 @@ export function optimizePlacesByDurationMatrix(startPoint, places, durationMatri
   return route.map((entry) => entry.place)
 }
 
-export async function buildWalkingSegments(startPoint, orderedPlaces) {
-  if (!orderedPlaces.length) {
-    return []
+// 모든 경유지를 한 번에 요청하고, 구간별 값은 legs에서 읽는다
+export async function buildWalkingRoute(points, signal) {
+  if (points.length <= 1) {
+    return { legs: [], path: [] }
   }
 
-  const segments = []
-  let from = startPoint
+  const coordinates = toCoordinateString(points)
+  const url = `${OSRM_BASE_URL}/route/v1/${OSRM_PROFILE}/${coordinates}?overview=full&geometries=geojson&steps=false`
+  const data = await fetchJson(url, signal)
+  const route = data.routes?.[0]
 
-  for (const place of orderedPlaces) {
-    const coordinates = toCoordinateString([from, place])
-    const url = `${OSRM_BASE_URL}/route/v1/${OSRM_PROFILE}/${coordinates}?overview=full&geometries=geojson&steps=false`
-    const data = await fetchJson(url)
-    const route = data.routes?.[0]
-
-    if (!route) {
-      throw new Error('도보 경로 상세 정보를 받지 못했습니다.')
-    }
-
-    segments.push({
-      from,
-      to: place,
-      distance: route.distance ?? 0,
-      duration: route.duration ?? 0,
-      path: (route.geometry?.coordinates ?? []).map(([lng, lat]) => ({ lat, lng })),
-    })
-
-    from = place
+  if (!route) {
+    throw new RouteError('도보 경로 상세 정보를 받지 못했습니다.')
   }
 
-  return segments
+  return {
+    legs: route.legs.map((leg) => ({ distance: leg.distance ?? 0, duration: leg.duration ?? 0 })),
+    path: (route.geometry?.coordinates ?? []).map(([lng, lat]) => ({ lat, lng })),
+  }
 }
