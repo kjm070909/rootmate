@@ -14,8 +14,11 @@ function Dock({ placeCount }) {
       <a className="dock-link" href="#route">
         순서
       </a>
+      <a className="dock-link" href="#courses">
+        코스
+      </a>
       <a className="dock-cta" href="#map">
-        지도 보기
+        지도
       </a>
     </nav>
   )

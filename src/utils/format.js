@@ -23,3 +23,7 @@ export function formatMinutes(minutes) {
   const remainMinutes = Math.round(minutes % 60)
   return `${hours}시간 ${remainMinutes}분`
 }
+
+export function formatDate(value) {
+  return new Date(value).toLocaleDateString('ko-KR')
+}
