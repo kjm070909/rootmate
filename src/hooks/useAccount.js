@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react'
 import { MAX_NICKNAME_LENGTH } from '../constants/course'
-import { AccountError, deleteAccount, fetchNickname, saveNickname } from '../utils/courseBoard'
+import {
+  AccountError,
+  deleteAccount,
+  fetchNickname,
+  saveNickname,
+  takeSessionExpired,
+} from '../utils/courseBoard'
 import { clearLoginParams, loginReturn, supabase } from '../utils/supabase'
 
 const LOGIN_ERROR = '카카오 로그인에 실패했습니다. 잠시 후 다시 시도해주세요.'
@@ -21,6 +27,11 @@ export function useAccount() {
 
     const { data } = supabase.auth.onAuthStateChange((event, nextSession) => {
       setSession(nextSession)
+
+      // 서버가 로그인 토큰을 거부해 자동으로 로그아웃한 경우
+      if (event === 'SIGNED_OUT' && takeSessionExpired()) {
+        setMessage('로그인 정보가 만료되어 로그아웃했습니다. 다시 로그인해주세요.')
+      }
 
       if (event === 'INITIAL_SESSION' && loginReturn.attempted) {
         clearLoginParams()
