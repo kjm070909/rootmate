@@ -9,7 +9,8 @@ import AccountPanel from './AccountPanel'
 import BoardPanel from './BoardPanel'
 import SavedPanel from './SavedPanel'
 
-function CoursesPanel({ canSave, createCourse, onOpenCourse, orderPending }) {
+// 화면을 바꿔도 로그인, 내 코스, 게시판 상태가 남도록 늘 그려 두고 view에 맞는 부분만 보여 준다
+function CoursesPanel({ canSave, createCourse, onOpenCourse, orderPending, view }) {
   const account = useAccount()
   const saved = useSavedCourses(account.userId)
   const board = useBoardCourses()
@@ -91,70 +92,74 @@ function CoursesPanel({ canSave, createCourse, onOpenCourse, orderPending }) {
   }
 
   return (
-    <div className="courses-panel" id="courses">
-      {supabase ? <AccountPanel account={{ ...account, changeNickname, withdraw }} /> : null}
+    <>
+      <div className="page-view courses-panel" hidden={view !== 'mine'}>
+        {supabase ? <AccountPanel account={{ ...account, changeNickname, withdraw }} /> : null}
 
-      <SavedPanel
-        busy={busy || account.accountLoading}
-        canPublish={Boolean(account.nickname)}
-        canSave={canSave}
-        courses={saved.savedCourses}
-        failed={saved.savedFailed}
-        loading={saved.savedLoading}
-        localCount={saved.localCount}
-        message={message}
-        onDelete={deleteCourse}
-        onMoveLocal={() =>
-          run(saved.moveLocalToAccount, '코스를 계정으로 옮겼습니다.', '코스를 옮기지 못했습니다.')
-        }
-        onOpen={({ course, start, title }) =>
-          onOpenCourse({ ...parseCourse(course), start, title })
-        }
-        onPublish={(course) =>
-          runBoardAction(
-            publishCourse,
-            course,
-            `'${course.title}' 코스를 게시판에 올렸습니다.`,
-            '코스를 올리지 못했습니다.',
-          )
-        }
-        onReload={saved.reloadSaved}
-        onSave={saveCourse}
-        onUnpublish={(course) =>
-          runBoardAction(
-            unpublishCourse,
-            course,
-            `'${course.title}' 코스를 게시판에서 내렸습니다.`,
-            '코스를 내리지 못했습니다.',
-          )
-        }
-        orderPending={orderPending}
-        signedIn={Boolean(account.userId)}
-      />
-
-      {supabase ? (
-        <BoardPanel
-          courses={board.boardCourses}
-          error={board.boardError}
-          hasMore={board.boardHasMore}
-          loading={board.boardLoading}
-          onLoadMore={board.loadMoreCourses}
-          onOpen={({ places, keepOrder, title }) => onOpenCourse({ places, keepOrder, title })}
-          onReload={board.reloadCourses}
-          onSearch={board.searchCourses}
-          searched={board.boardSearched}
+        <SavedPanel
+          busy={busy || account.accountLoading}
+          canPublish={Boolean(account.nickname)}
+          canSave={canSave}
+          courses={saved.savedCourses}
+          failed={saved.savedFailed}
+          loading={saved.savedLoading}
+          localCount={saved.localCount}
+          message={message}
+          onDelete={deleteCourse}
+          onMoveLocal={() =>
+            run(saved.moveLocalToAccount, '코스를 계정으로 옮겼습니다.', '코스를 옮기지 못했습니다.')
+          }
+          onOpen={({ course, start, title }) =>
+            onOpenCourse({ ...parseCourse(course), start, title })
+          }
+          onPublish={(course) =>
+            runBoardAction(
+              publishCourse,
+              course,
+              `'${course.title}' 코스를 게시판에 올렸습니다.`,
+              '코스를 올리지 못했습니다.',
+            )
+          }
+          onReload={saved.reloadSaved}
+          onSave={saveCourse}
+          onUnpublish={(course) =>
+            runBoardAction(
+              unpublishCourse,
+              course,
+              `'${course.title}' 코스를 게시판에서 내렸습니다.`,
+              '코스를 내리지 못했습니다.',
+            )
+          }
+          orderPending={orderPending}
+          signedIn={Boolean(account.userId)}
         />
-      ) : import.meta.env.DEV ? (
-        <section className="board-panel">
-          <h2>모두의 코스</h2>
-          <p className="muted">
-            <code>.env</code>에 <code>VITE_SUPABASE_URL</code>과{' '}
-            <code>VITE_SUPABASE_ANON_KEY</code>를 넣으면 카카오 로그인과 게시판이 켜집니다. 설정
-            방법은 README에 있습니다. 배포된 화면에는 이 안내가 나오지 않습니다.
-          </p>
-        </section>
-      ) : null}
-    </div>
+      </div>
+
+      <div className="page-view courses-panel" hidden={view !== 'explore'}>
+        {supabase ? (
+          <BoardPanel
+            courses={board.boardCourses}
+            error={board.boardError}
+            hasMore={board.boardHasMore}
+            loading={board.boardLoading}
+            onLoadMore={board.loadMoreCourses}
+            onOpen={({ places, keepOrder, title }) => onOpenCourse({ places, keepOrder, title })}
+            onReload={board.reloadCourses}
+            onSearch={board.searchCourses}
+            searched={board.boardSearched}
+          />
+        ) : import.meta.env.DEV ? (
+          <section className="board-panel">
+            <h2>모두의 코스</h2>
+            <p className="muted">
+              <code>.env</code>에 <code>VITE_SUPABASE_URL</code>과{' '}
+              <code>VITE_SUPABASE_ANON_KEY</code>를 넣으면 카카오 로그인과 게시판이 켜집니다. 설정
+              방법은 README에 있습니다. 배포된 화면에는 이 안내가 나오지 않습니다.
+            </p>
+          </section>
+        ) : null}
+      </div>
+    </>
   )
 }
 

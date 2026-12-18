@@ -1,11 +1,10 @@
-import { useEffect, useEffectEvent, useMemo, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import CourseSheet from './components/CourseSheet'
 import CoursesPanel from './components/CoursesPanel'
 import Dock from './components/Dock'
-import HeroPanel from './components/HeroPanel'
 import KakaoMapView from './components/KakaoMapView'
-import PickedPanel from './components/PickedPanel'
-import RoutePanel from './components/RoutePanel'
-import SearchPanel from './components/SearchPanel'
+import PlaceMenu from './components/PlaceMenu'
+import SearchBar from './components/SearchBar'
 import { useCurrentLocation } from './hooks/useCurrentLocation'
 import { useKakaoMap } from './hooks/useKakaoMap'
 import { useWalkingRouteOptimization } from './hooks/useWalkingRouteOptimization'
@@ -26,7 +25,43 @@ import {
   saveStart,
   toCourseData,
 } from './utils/course'
+import { supabase } from './utils/supabase'
 import './App.css'
+
+const VIEW_STORAGE_KEY = 'rootmate:view'
+const VIEWS = ['plan', 'mine', 'explore']
+const TOAST_MS = 2600
+// 게시판은 Supabase가 설정되어 있을 때만 쓸 수 있다. 개발 중에는 설정 안내를 보여 준다
+const SHOW_EXPLORE = Boolean(supabase) || import.meta.env.DEV
+
+// 카카오 로그인에서 돌아오면 페이지가 새로 열리므로, 보던 화면을 이 탭 동안만 기억한다
+function loadView() {
+  try {
+    const saved = window.sessionStorage.getItem(VIEW_STORAGE_KEY)
+    return VIEWS.includes(saved) && (saved !== 'explore' || SHOW_EXPLORE) ? saved : 'plan'
+  } catch {
+    return 'plan'
+  }
+}
+
+// 이름 끝 글자에 받침이 있으면 '을', 없으면 '를'을 붙인다. 한글이 아니면 둘 다 적는다
+function withObjectParticle(name) {
+  const code = name.charCodeAt(name.length - 1) - 0xac00
+
+  if (code < 0 || code > 0xd7a3 - 0xac00) {
+    return `${name}을(를)`
+  }
+
+  return `${name}${code % 28 ? '을' : '를'}`
+}
+
+function saveView(view) {
+  try {
+    window.sessionStorage.setItem(VIEW_STORAGE_KEY, view)
+  } catch {
+    // 저장하지 못해도 화면 전환은 된다
+  }
+}
 
 // 담아둔 장소가 있으면 공유 코스로 바로 덮어쓰지 않고 사용자에게 먼저 묻는다
 function openSharedCourse(places, keepOrder) {
@@ -114,6 +149,13 @@ function App() {
   // 꼭 그 순서에 들를 장소: { 장소 id: 코스에서 몇 번째인지(1부터, 들른 곳 포함) }
   const [pins, setPins] = useState(initial.pins)
   const [pendingCourse, setPendingCourse] = useState(initial.pendingCourse)
+  const [view, setView] = useState(loadView)
+  // 코스 시트의 높이: 'peek'(요약만) | 'half' | 'full'
+  const [sheetSnap, setSheetSnap] = useState('half')
+  // ⋯ 메뉴를 연 장소의 id
+  const [menuPlaceId, setMenuPlaceId] = useState(null)
+  const [toast, setToast] = useState(null)
+  const sheetRef = useRef(null)
   // 목록이 바뀌면 이전 안내가 사라지도록 어떤 목록에 대한 안내인지 함께 저장한다
   const [shareNotice, setShareNotice] = useState({
     places: initial.places,
@@ -213,6 +255,7 @@ function App() {
 
   const {
     currentOrigin,
+    focusPlace,
     mapElementRef,
     mapError,
     mapReady,
@@ -221,6 +264,7 @@ function App() {
     moveToCurrentLocation,
   } = useKakaoMap({
     currentLocation,
+    getFitPadding,
     placeCount: places.length,
     routeOrigin,
     routePath,
@@ -232,6 +276,19 @@ function App() {
   useEffect(() => {
     savePlaces(places)
   }, [places])
+
+  useEffect(() => {
+    saveView(view)
+  }, [view])
+
+  useEffect(() => {
+    if (!toast) {
+      return
+    }
+
+    const timer = setTimeout(() => setToast(null), TOAST_MS)
+    return () => clearTimeout(timer)
+  }, [toast])
 
   useEffect(() => {
     saveKeepOrder(keepOrder)
@@ -257,7 +314,7 @@ function App() {
 
   // 이미 열려 있는 탭에 공유 링크를 붙여넣으면 새로고침 없이 해시만 바뀐다
   const handleHashChange = useEffectEvent(() => {
-    // 독 메뉴의 #find 같은 화면 이동은 공유 링크가 아니다
+    // 로그인 오류처럼 공유 링크가 아닌 해시는 무시한다
     if (!readSharedCourse()) {
       return
     }
@@ -287,15 +344,31 @@ function App() {
     return () => window.removeEventListener('hashchange', listener)
   }, [])
 
+  // 지도에서 경로를 맞출 때 검색창과 시트(데스크톱은 왼쪽 패널)에 가리는 만큼 여백을 둔다
+  function getFitPadding() {
+    const sheet = sheetRef.current?.getBoundingClientRect()
+
+    if (window.matchMedia('(min-width: 900px)').matches) {
+      return { top: 90, right: 60, bottom: 60, left: (sheet?.right ?? 0) + 50 }
+    }
+
+    return { top: 110, right: 40, bottom: (sheet?.height ?? 0) + 30, left: 40 }
+  }
+
   function addPlace(place) {
-    // 저장·공유 형식이 받는 수를 넘으면 담지 않는다. 안내는 목록이 바뀌면 사라진다
-    if (places.length >= MAX_COURSE_PLACES && !places.some((item) => isSameSpot(item, place))) {
-      setShareNotice({
-        places,
-        message: `장소는 ${MAX_COURSE_PLACES}곳까지 담을 수 있어요. 들른 곳을 지우고 담아 주세요.`,
-      })
+    const alreadyAdded = places.some((item) => isSameSpot(item, place))
+
+    // 저장·공유 형식이 받는 수를 넘으면 담지 않는다
+    if (places.length >= MAX_COURSE_PLACES && !alreadyAdded) {
+      setToast({ text: `장소는 ${MAX_COURSE_PLACES}곳까지 담을 수 있어요. 들른 곳을 빼고 담아 주세요.` })
       return
     }
+
+    setToast({
+      text: alreadyAdded
+        ? `${place.name} · 이미 담은 장소예요.`
+        : `${withObjectParticle(place.name)} 담았어요 · ${places.length + 1}곳`,
+    })
 
     setPlaces((prev) => {
       if (prev.length >= MAX_COURSE_PLACES || prev.some((item) => isSameSpot(item, place))) {
@@ -397,7 +470,8 @@ function App() {
     setEndId(null)
     setPins({})
     setPendingCourse(null)
-    document.getElementById('route')?.scrollIntoView()
+    setView('plan')
+    setSheetSnap('half')
   }
 
   function openCourse(course) {
@@ -407,7 +481,21 @@ function App() {
     }
 
     setPendingCourse(course)
-    window.scrollTo({ top: 0 })
+  }
+
+  function changeView(next) {
+    setView(next)
+    setMenuPlaceId(null)
+  }
+
+  function focusOnMap(place) {
+    setSheetSnap('peek')
+    focusPlace(place)
+  }
+
+  function closeSearch() {
+    setSearchResults([])
+    setSearchError('')
   }
 
   function createCourseData() {
@@ -458,13 +546,111 @@ function App() {
       return
     }
 
+    // 키보드가 결과를 가리지 않게 닫는다
+    document.activeElement?.blur()
+
     const { results, error } = await searchPlaces(searchKeyword)
     setSearchResults(results)
     setSearchError(error)
   }
 
+  const menuPlace = places.find((place) => place.id === menuPlaceId)
+  const menuPosition = menuPlace
+    ? visitedCount + optimizedRoute.findIndex((place) => place.id === menuPlace.id) + 1
+    : 0
+
   return (
-    <div className="app-shell" id="top">
+    <div className="app-shell" data-view={view}>
+      <KakaoMapView
+        currentOrigin={currentOrigin}
+        mapElementRef={mapElementRef}
+        mapError={mapError}
+        mapReady={mapReady}
+      />
+
+      <SearchBar
+        isAdded={(result) => places.some((place) => isSameSpot(place, result))}
+        keyword={searchKeyword}
+        mapReady={mapReady}
+        onAddPlace={addPlace}
+        onChooseStart={(result) => {
+          chooseStart(result)
+          setToast({ text: `${result.name}에서 출발해요.` })
+        }}
+        onClose={closeSearch}
+        onKeywordChange={setSearchKeyword}
+        onSubmit={handleSearchSubmit}
+        results={searchResults}
+        searchError={searchError}
+        searching={searching}
+      />
+
+      <button
+        type="button"
+        className="locate-button"
+        onClick={moveToCurrentLocation}
+        hidden={!currentLocation}
+        aria-label="현재 위치로 지도 이동"
+        title="현재 위치로 지도 이동"
+      >
+        <span aria-hidden="true">◎</span>
+      </button>
+
+      <CourseSheet
+        currentLocation={currentLocation}
+        endPlaceId={endPlaceId}
+        keepOrder={keepOrder}
+        notice={shareNotice.places === places ? shareNotice.message : ''}
+        onClearStart={() => setStart(null)}
+        onOpenMenu={setMenuPlaceId}
+        onReorder={() => setKeepOrder(false)}
+        onReset={resetPlaces}
+        onSave={() => changeView('mine')}
+        onShare={shareCourse}
+        onSnapChange={setSheetSnap}
+        onStartFromCurrentLocation={() => setStart({ source: 'current', locatedAt: Date.now() })}
+        onToggleVisited={toggleVisited}
+        optimizationError={optimizationError}
+        optimizationLoading={optimizationLoading}
+        optimizedRoute={optimizedRoute}
+        pinnedPositions={pinnedPositions}
+        places={places}
+        routeOrigin={routeOrigin}
+        routeSummary={routeSummary}
+        sheetRef={sheetRef}
+        snap={sheetSnap}
+        start={start}
+        startPlaceId={startPlaceId}
+      />
+
+      <CoursesPanel
+        canSave={places.length > 0}
+        createCourse={createSavedCourse}
+        onOpenCourse={openCourse}
+        orderPending={optimizationLoading}
+        view={view}
+      />
+
+      {menuPlace ? (
+        <PlaceMenu
+          endPlaceId={endPlaceId}
+          onChooseEnd={chooseEnd}
+          onChoosePin={choosePin}
+          onChooseStart={chooseStart}
+          onClearEnd={() => setEndId(null)}
+          onClearStart={() => setStart(null)}
+          onClose={() => setMenuPlaceId(null)}
+          onFocus={focusOnMap}
+          onRemove={removePlace}
+          onToggleVisited={toggleVisited}
+          pinnedPositions={pinnedPositions}
+          pinRange={pinRange}
+          place={menuPlace}
+          position={menuPosition}
+          startPlaceId={startPlaceId}
+        />
+      ) : null}
+
       {pendingCourse ? (
         <section className="course-banner" aria-label="불러올 코스">
           <div>
@@ -493,82 +679,16 @@ function App() {
         </section>
       ) : null}
 
-      <HeroPanel
-        optimizationLoading={optimizationLoading}
-        placeCount={remainingPlaces.length}
-        totalMinutes={routeSummary.totalMinutes}
+      <p className="toast" role="status" hidden={!toast}>
+        {toast?.text}
+      </p>
+
+      <Dock
+        onChange={changeView}
+        placeCount={places.length}
+        showExplore={SHOW_EXPLORE}
+        view={view}
       />
-
-      <main>
-        <div className="workspace">
-          <SearchPanel
-            mapReady={mapReady}
-            currentLocation={currentLocation}
-            onAddPlace={addPlace}
-            onChooseStart={chooseStart}
-            onClearStart={() => setStart(null)}
-            onStartFromCurrentLocation={() => setStart({ source: 'current', locatedAt: Date.now() })}
-            onSearchKeywordChange={setSearchKeyword}
-            onSubmit={handleSearchSubmit}
-            searchError={searchError}
-            searchKeyword={searchKeyword}
-            searchResults={searchResults}
-            searching={searching}
-            start={start}
-          />
-
-          <KakaoMapView
-            currentOrigin={currentOrigin}
-            mapElementRef={mapElementRef}
-            mapError={mapError}
-            mapReady={mapReady}
-          />
-
-          <PickedPanel
-            currentLocation={currentLocation}
-            endPlaceId={endPlaceId}
-            onChooseEnd={chooseEnd}
-            onChoosePin={choosePin}
-            onChooseStart={chooseStart}
-            onClearEnd={() => setEndId(null)}
-            onMoveToCurrentLocation={moveToCurrentLocation}
-            onRemovePlace={removePlace}
-            onResetPlaces={resetPlaces}
-            onShare={shareCourse}
-            onToggleVisited={toggleVisited}
-            pinnedPositions={pinnedPositions}
-            pinRange={pinRange}
-            places={places}
-            startPlaceId={startPlaceId}
-            sharePending={optimizationLoading}
-            shareMessage={shareNotice.places === places ? shareNotice.message : ''}
-          />
-
-          <RoutePanel
-            allVisited={places.length > 0 && !remainingPlaces.length}
-            endPlaceId={endPlaceId}
-            keepOrder={keepOrder}
-            onReorder={() => setKeepOrder(false)}
-            onToggleVisited={toggleVisited}
-            optimizationError={optimizationError}
-            optimizationLoading={optimizationLoading}
-            optimizedRoute={optimizedRoute}
-            numberOffset={visitedCount}
-            pinnedPositions={pinnedPositions}
-            routeOrigin={routeOrigin}
-            routeSummary={routeSummary}
-          />
-        </div>
-
-        <CoursesPanel
-          canSave={places.length > 0}
-          createCourse={createSavedCourse}
-          onOpenCourse={openCourse}
-          orderPending={optimizationLoading}
-        />
-      </main>
-
-      <Dock placeCount={places.length} />
     </div>
   )
 }

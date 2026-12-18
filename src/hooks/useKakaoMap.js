@@ -5,7 +5,7 @@ import { escapeHtml, loadKakaoMapScript } from '../utils/kakaoMap'
 const DOUBLE_CLICK_MS = 300
 
 function createPinSvg(label, background) {
-  const safeLabel = String(label).slice(0, 2)
+  const safeLabel = String(label).slice(0, 3)
 
   return `
     <svg xmlns="http://www.w3.org/2000/svg" width="44" height="56" viewBox="0 0 44 56">
@@ -35,6 +35,7 @@ function createLabelOverlayContent(name) {
 
 export function useKakaoMap({
   currentLocation,
+  getFitPadding,
   onMapPlaceAdd,
   placeCount,
   routeOrigin,
@@ -56,6 +57,8 @@ export function useKakaoMap({
   const currentOrigin =
     typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5173'
   const handleMapPlaceAdd = useEffectEvent(onMapPlaceAdd)
+  // 지도 위에 떠 있는 검색창과 코스 시트에 가리지 않게 경로를 맞춘다
+  const readFitPadding = useEffectEvent(getFitPadding)
 
   useEffect(() => {
     placesCountRef.current = placeCount
@@ -226,11 +229,13 @@ export function useKakaoMap({
 
     visiblePlaces.forEach((place, index) => {
       const position = new kakao.maps.LatLng(place.lat, place.lng)
+      // 목록과 같은 번호를 쓰도록 들른 곳 수만큼 더한다
+      const number = visitedPlaces.length + index + 1
       const marker = new kakao.maps.Marker({
         map,
         position,
-        image: createMarkerImage(kakao, index + 1, '#b8391a'),
-        title: `${index + 1}. ${place.name}`,
+        image: createMarkerImage(kakao, number, '#b8391a'),
+        title: `${number}. ${place.name}`,
         zIndex: 2000 + index,
       })
 
@@ -274,7 +279,8 @@ export function useKakaoMap({
     }
 
     if (!bounds.isEmpty()) {
-      map.setBounds(bounds, 110, 80, 60, 80)
+      const { top, right, bottom, left } = readFitPadding()
+      map.setBounds(bounds, top, right, bottom, left)
     }
   }, [currentLocation, mapReady, routeOrigin, routePath, visiblePlaces, visitedPlaces])
 
@@ -374,8 +380,19 @@ export function useKakaoMap({
     mapRef.current.panTo(new window.kakao.maps.LatLng(currentLocation.lat, currentLocation.lng))
   }
 
+  // 고른 장소를 가까이 보여 준다
+  function focusPlace(place) {
+    if (!mapRef.current || !window.kakao?.maps) {
+      return
+    }
+
+    mapRef.current.setLevel(Math.min(mapRef.current.getLevel(), NEARBY_LEVEL - 1))
+    mapRef.current.panTo(new window.kakao.maps.LatLng(place.lat, place.lng))
+  }
+
   return {
     currentOrigin,
+    focusPlace,
     mapElementRef,
     mapError,
     mapReady,

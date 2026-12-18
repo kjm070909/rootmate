@@ -1,25 +1,24 @@
-function Dock({ placeCount }) {
+const VIEWS = [
+  { id: 'plan', label: '코스 만들기' },
+  { id: 'mine', label: '내 코스' },
+  { id: 'explore', label: '둘러보기' },
+]
+
+function Dock({ onChange, placeCount, showExplore, view }) {
   return (
-    <nav className="dock" aria-label="화면 이동">
-      <a className="dock-mark" href="#top" aria-label="맨 위로">
-        한바퀴
-      </a>
-      <a className="dock-link" href="#find">
-        찾기
-      </a>
-      <a className="dock-link" href="#picked">
-        담은 곳
-        {placeCount ? <span className="dock-count">{placeCount}</span> : null}
-      </a>
-      <a className="dock-link" href="#route">
-        순서
-      </a>
-      <a className="dock-link" href="#courses">
-        코스
-      </a>
-      <a className="dock-cta" href="#map">
-        지도
-      </a>
+    <nav className="dock" aria-label="화면 전환">
+      {VIEWS.filter(({ id }) => id !== 'explore' || showExplore).map(({ id, label }) => (
+        <button
+          key={id}
+          type="button"
+          className={id === view ? 'dock-tab is-active' : 'dock-tab'}
+          aria-current={id === view ? 'page' : undefined}
+          onClick={() => onChange(id)}
+        >
+          {label}
+          {id === 'plan' && placeCount ? <span className="dock-count">{placeCount}</span> : null}
+        </button>
+      ))}
     </nav>
   )
 }
